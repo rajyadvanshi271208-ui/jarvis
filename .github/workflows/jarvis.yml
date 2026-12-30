@@ -1,0 +1,173 @@
+name: Build Jarvis
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/my/jarvis
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'com.my.jarvis'
+            compileSdk 34
+            defaultConfig { applicationId 'com.my.jarvis'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <queries>
+              <package android:name="com.google.android.youtube"/>
+              <package android:name="com.whatsapp"/>
+              <intent><action android:name="android.speech.action.RECOGNIZE_SPEECH"/></intent>
+              <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+            </queries>
+            <application android:label="Jarvis" android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/my/jarvis/MainActivity.java <<'EOF'
+          package com.my.jarvis;
+
+          import android.app.Activity;
+          import android.content.*;
+          import android.hardware.camera2.CameraManager;
+          import android.os.Bundle;
+          import android.speech.RecognizerIntent;
+          import android.speech.tts.TextToSpeech;
+          import android.text.InputType;
+          import android.widget.*;
+          import java.io.*;
+          import java.net.*;
+          import java.util.*;
+          import org.json.*;
+
+          public class MainActivity extends Activity {
+            TextToSpeech tts;
+            TextView out;
+            EditText key;
+
+            protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              LinearLayout l = new LinearLayout(this);
+              l.setOrientation(LinearLayout.VERTICAL);
+              l.setPadding(40, 100, 40, 40);
+              key = new EditText(this);
+              key.setHint("Gemini API key yahan daalein");
+              key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+              key.setText(getPreferences(0).getString("key", ""));
+              Button mic = new Button(this);
+              mic.setText("Boliye");
+              out = new TextView(this);
+              out.setTextSize(18);
+              ScrollView s = new ScrollView(this);
+              s.addView(out);
+              l.addView(key);
+              l.addView(mic);
+              l.addView(s);
+              setContentView(l);
+              tts = new TextToSpeech(this, st -> { if (st == 0) tts.setLanguage(new Locale("hi", "IN")); });
+              mic.setOnClickListener(v -> {
+                getPreferences(0).edit().putString("key", key.getText().toString().trim()).apply();
+                tts.stop();
+                Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN");
+                try { startActivityForResult(i, 1); }
+                catch (Exception e) { say("Google voice typing nahi mila"); }
+              });
+            }
+
+            protected void onActivityResult(int req, int res, Intent d) {
+              if (res != RESULT_OK || d == null) return;
+              String q = d.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS).get(0);
+              String t = q.toLowerCase();
+              boolean open = has(t, "kholo", "खोलो", "open", "ओपन", "chalao", "चलाओ");
+              if (has(t, "torch", "टॉर्च")) torch(!has(t, "off", "band", "बंद", "ऑफ"));
+              else if (open && has(t, "youtube", "यूट्यूब")) app("com.google.android.youtube");
+              else if (open && has(t, "whatsapp", "व्हाट्सएप", "व्हाट्सऐप", "वॉट्सऐप")) app("com.whatsapp");
+              else ask(q);
+            }
+
+            boolean has(String t, String... words) {
+              for (String w : words) if (t.contains(w)) return true;
+              return false;
+            }
+
+            void say(String text) {
+              out.setText(text);
+              tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "j");
+            }
+
+            void torch(boolean on) {
+              try {
+                CameraManager c = (CameraManager) getSystemService(CAMERA_SERVICE);
+                c.setTorchMode(c.getCameraIdList()[0], on);
+                say(on ? "Torch on kar di" : "Torch band kar di");
+              } catch (Exception e) { say("Torch nahi chal payi"); }
+            }
+
+            void app(String pkg) {
+              Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
+              if (i == null) say("Yeh app phone mein nahi hai");
+              else { say("Khol raha hoon"); startActivity(i); }
+            }
+
+            void ask(String q) {
+              String k = key.getText().toString().trim();
+              if (k.isEmpty()) { say("Pehle API key daaliye"); return; }
+              out.setText("Soch raha hoon...");
+              new Thread(() -> {
+                String answer;
+                try {
+                  HttpURLConnection c = (HttpURLConnection) new URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent").openConnection();
+                  c.setRequestProperty("x-goog-api-key", k);
+                  c.setRequestProperty("Content-Type", "application/json");
+                  c.setDoOutput(true);
+                  JSONObject body = new JSONObject()
+                    .put("systemInstruction", part("Tum Jarvis ho. Hindi mein chhota, saaf jawab do. Markdown mat use karo."))
+                    .put("contents", new JSONArray().put(part(q)));
+                  c.getOutputStream().write(body.toString().getBytes("UTF-8"));
+                  if (c.getResponseCode() != 200) answer = "Error " + c.getResponseCode() + ". API key ya limit check karein.";
+                  else {
+                    Scanner sc = new Scanner(c.getInputStream(), "UTF-8").useDelimiter("\\A");
+                    JSONArray p = new JSONObject(sc.next()).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts");
+                    answer = p.getJSONObject(0).getString("text");
+                  }
+                } catch (Exception e) { answer = "Jawab nahi mil paya. Internet check karein."; }
+                String a = answer;
+                runOnUiThread(() -> say(a));
+              }).start();
+            }
+
+            JSONObject part(String text) throws JSONException {
+              return new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", text)));
+            }
+          }
+          EOF
+      - name: Build APK
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jarvis
+          path: app/build/outputs/apk/debug/app-debug.apk
